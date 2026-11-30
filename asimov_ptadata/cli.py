@@ -185,6 +185,7 @@ def noise_run(settings_file):
             max_split_shift=sampler.get("max split shift", 0.3),
             white_noise=sampler.get("white noise", "map"),
             dm_dips=[tuple(w) for w in sampler.get("dm dips", []) or []],
+            low_frequency=sampler.get("low frequency", False),
         )
         click.echo(f"noise-run complete for {subject['name']}: status={report.status}")
         if report.status != "complete":
@@ -256,6 +257,7 @@ def gwb_run(settings_file):
         gwb_gamma=sampler.get("gwb gamma"),
         vary_pulsar_noise=sampler.get("vary pulsar noise", False),
         orf=sampler.get("orf", "hd"),
+        low_frequency=sampler.get("low frequency", False),
     )
     click.echo(f"gwb-run complete: status={report.status}")
     if report.status != "complete":
