@@ -248,6 +248,7 @@ def _build_noise_model(
     dm_dips=None,
 
     vary_red_dm=False,
+    low_frequency=False,
 ):
     """
     Build the per-pulsar signal model shared by every pulsar in both the
@@ -325,6 +326,10 @@ def _build_noise_model(
     -------
     An enterprise signal model - the sum of ``gp_signals.TimingModel`` and
     the white/red/DM noise signals described above.
+
+    low_frequency : bool, optional
+        Build the red and DM noise on :mod:`asimov_ptadata.noise_basis`, which
+        includes periods longer than the data span, instead of ``k / T`` alone.
     """
     from enterprise.signals import gp_priors, gp_signals, parameter, selections, white_signals
 
@@ -363,17 +368,27 @@ def _build_noise_model(
 
     log10_A = _rd_param(-20, -11)
     gamma = _rd_param(0, 7)
-    powerlaw = gp_priors.powerlaw(log10_A=log10_A, gamma=gamma)
-    model += gp_signals.FourierBasisGP(powerlaw, components=red_noise_components)
+    if low_frequency:
+        from .noise_basis import enterprise_gp
+
+        model += enterprise_gp(log10_A, gamma, red_noise_components, "red_noise")
+    else:
+        powerlaw = gp_priors.powerlaw(log10_A=log10_A, gamma=gamma)
+        model += gp_signals.FourierBasisGP(powerlaw, components=red_noise_components)
 
     if use_dm_noise:
         from enterprise.signals import utils
 
         log10_A_dm = _rd_param(-20, -11)
         gamma_dm = _rd_param(0, 7)
-        dm_powerlaw = gp_priors.powerlaw(log10_A=log10_A_dm, gamma=gamma_dm)
-        dm_basis = utils.createfourierdesignmatrix_dm(nmodes=dm_noise_components)
-        model += gp_signals.BasisGP(dm_powerlaw, dm_basis, name="dm_gp")
+        if low_frequency:
+            from .noise_basis import enterprise_gp
+
+            model += enterprise_gp(log10_A_dm, gamma_dm, dm_noise_components, "dm_gp", dm=True)
+        else:
+            dm_powerlaw = gp_priors.powerlaw(log10_A=log10_A_dm, gamma=gamma_dm)
+            dm_basis = utils.createfourierdesignmatrix_dm(nmodes=dm_noise_components)
+            model += gp_signals.BasisGP(dm_powerlaw, dm_basis, name="dm_gp")
 
     for k, (t_min, t_max) in enumerate(dm_dips or [], start=1):
         model += _dm_dip_signal(k, t_min, t_max, fixed)
@@ -431,6 +446,7 @@ def _build_pta(
     ecorr_groups=None,
 
     dm_dips=None,
+    low_frequency=False,
 ):
     """
     Build a real, single-pulsar ``enterprise`` PTA likelihood: a
@@ -461,9 +477,12 @@ def _build_pta(
     from enterprise.pulsar import Pulsar
     from enterprise.signals import signal_base
 
+    from .sites import register_tempo2_sites
+
     tim_files = [tim_files] if isinstance(tim_files, (str, Path)) else list(tim_files)
     tim_arg = [str(t) for t in tim_files] if len(tim_files) > 1 else str(tim_files[0])
 
+    register_tempo2_sites()
     psr = Pulsar(str(par_file), tim_arg, timing_package="pint")
 
     model = _build_noise_model(
@@ -476,6 +495,7 @@ def _build_pta(
         ecorr_groups=ecorr_groups,
         ecorr_method=ecorr_method_for(psr),
         dm_dips=dm_dips,
+        low_frequency=low_frequency,
     )
     pta = signal_base.PTA([model(psr)])
     return psr, pta
@@ -710,6 +730,7 @@ def run_noise_fit(
     white_noise="map",
 
     dm_dips=None,
+    low_frequency=False,
 ):
     """
     Run a real single-pulsar noise fit and write the chain plus a summary
@@ -791,6 +812,8 @@ def run_noise_fit(
 
     pulsar_name = Path(par_file).stem
     notes = []
+    if low_frequency:
+        notes.append("red and DM noise include periods longer than the data span (low-frequency basis)")
 
     try:
         psr, pta = _build_pta(
@@ -804,6 +827,7 @@ def run_noise_fit(
             # par: ECORR exactly where the par file has TNECORR, as DR2's model.
             ecorr_groups=ecorr_groups_of(tempo_nest_white_noise(par_file)) if white_noise == "par" else None,
             dm_dips=dm_dips,
+            low_frequency=low_frequency,
         )
     except Exception as exc:
         report = NoiseFitReport(
@@ -834,8 +858,28 @@ def run_noise_fit(
 
     try:
         stage1_lnl_shift = None
+        start_pta = pta
+        if low_frequency:
+            if white_noise == "sample":
+                raise ValueError(
+                    "the low-frequency basis needs the white noise held fixed (white noise 'par' or 'map'): "
+                    "its likelihood is only evaluated stably for fixed white noise"
+                )
+            # enterprise's likelihood is unreliable on this basis (see
+            # stable_likelihood), so the MAP is found on the k / T one, which
+            # has the same parameters.
+            _, start_pta = _build_pta(
+                par_file, tim_files,
+                red_noise_components=red_noise_components, dm_noise_components=dm_noise_components,
+                use_ecorr=use_ecorr, use_dm_noise=use_dm_noise,
+                equad_convention="tn" if white_noise == "par" else "t2",
+                ecorr_groups=ecorr_groups_of(tempo_nest_white_noise(par_file)) if white_noise == "par" else None,
+                dm_dips=dm_dips,
+            )
+            if list(start_pta.param_names) != names:
+                raise ValueError("the k / T and low-frequency models have different parameters")
         if white_noise == "map":
-            x0 = _initial_point(pta, x0, rounds=MAP_MAX_ROUNDS, tol=MAP_TOL)
+            x0 = _initial_point(start_pta, x0, rounds=MAP_MAX_ROUNDS, tol=MAP_TOL)
             means = x0.copy()
             notes.append(
                 "white noise fixed at its MAP (coordinate ascent, "
@@ -845,18 +889,26 @@ def run_noise_fit(
         elif white_noise == "par":
             # The par file's own (TempoNest) white noise, where it has a value;
             # the MAP for any parameter it doesn't cover.
-            x0 = _initial_point(pta, x0, rounds=MAP_MAX_ROUNDS, tol=MAP_TOL)
+            x0 = _initial_point(start_pta, x0, rounds=MAP_MAX_ROUNDS, tol=MAP_TOL)
             prefix = f"{psr.name}_"
             par_values = tempo_nest_white_noise(par_file)
-            used = []
+            used, outside = [], []
             for i, name in enumerate(names):
                 key = name[len(prefix):] if name.startswith(prefix) else name
                 if _is_white(name) and key in par_values:
-                    lo, hi = _bounds(pta.params[i])
-                    x0[i] = min(max(par_values[key], lo), hi)
+                    # Exactly as published, even outside the range white noise
+                    # would be sampled over: IPTA DR2 has EFACs above 15.
+                    x0[i] = par_values[key]
                     used.append(name)
+                    lo, hi = _bounds(pta.params[i])
+                    if not lo <= x0[i] <= hi:
+                        outside.append(f"{key}={x0[i]:g}")
             missing = [n for n in names if _is_white(n) and n not in used]
             means = x0.copy()
+            if outside:
+                notes.append(
+                    "par file white noise outside the sampling priors, used as published: " + ", ".join(outside)
+                )
             notes.append(
                 f"white noise fixed at the par file's TempoNest values for {len(used)} parameter(s)"
                 + (f"; MAP for {len(missing)}: {', '.join(m[len(prefix):] for m in missing)}" if missing else "")
@@ -901,9 +953,20 @@ def run_noise_fit(
                 [j for j, i in enumerate(red_dm) if "red_noise" in names[i]],
                 [j for j, i in enumerate(red_dm) if "dm_gp" in names[i]],
             ) if g and len(g) < k]
+            # The prior of the sampled parameters only: the white noise is fixed
+            # here, and a published value may lie outside its sampling prior.
+            def lnprior2(sub):
+                return float(sum(np.sum(pta.params[i].get_logpdf(value)) for i, value in zip(red_dm, sub)))
+
+            if low_frequency:
+                from .stable_likelihood import FixedWhiteLikelihood
+
+                lnlike = FixedWhiteLikelihood(pta, fixed, red_dm)
+            else:
+                lnlike = pta.get_lnlikelihood
             chain2 = _run_ptmcmc(
-                lambda sub: pta.get_lnlikelihood(full(sub)),
-                lambda sub: pta.get_lnprior(full(sub)),
+                lambda sub: lnlike(full(sub)),
+                lnprior2,
                 means[red_dm], groups2, outdir / "chain_stage2", n2, min(cov_update, burn2),
                 names=[names[i] for i in red_dm],
             )

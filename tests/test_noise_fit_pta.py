@@ -258,6 +258,31 @@ class RunNoiseFitTests(unittest.TestCase):
         # ECORR only where the par file has TNECORR - never a MAP fallback.
         self.assertFalse(any("MAP for" in n and "ecorr" in n for n in report.notes), report.notes)
 
+    def test_par_mode_keeps_published_values_outside_the_sampling_priors(self):
+        import shutil as _shutil
+
+        from asimov_ptadata.noise_fit import run_noise_fit
+
+        par = self.workdir / "with-large-tn.par"
+        _shutil.copy(self.par_path, par)
+        with open(par, "a") as f:
+            # EFAC above its (0.1, 5) prior and EQUAD above its (-10, -5) prior,
+            # as IPTA DR2 par files have.
+            f.write("TNEF -group 430_ASP 15.7\nTNEQ -group 430_ASP -4.7\n")
+        outdir = self.workdir / "par-large"
+        report = run_noise_fit(
+            par, [self.tim_path], outdir, niter=300, burn=100, stage2_niter=300,
+            red_noise_components=5, dm_noise_components=5, seed=1, white_noise="par",
+        )
+        self.assertEqual(report.status, "complete", report.notes)
+        values = dict(zip(report.param_names, report.posterior_means))
+        self.assertAlmostEqual(values["1748-2021E_430_ASP_efac"], 15.7)
+        self.assertAlmostEqual(values["1748-2021E_430_ASP_log10_tnequad"], -4.7)
+        self.assertTrue(any("outside the sampling priors" in n for n in report.notes), report.notes)
+        # the red/DM chain must still move: a prior over the fixed white noise
+        # would reject every proposal
+        self.assertGreater(report.acceptance_fraction, 0.05)
+
     def test_sample_mode_runs_both_stages(self):
         report, outdir = self._run("sample")
         self.assertEqual(report.convergence["white noise"], "sample")

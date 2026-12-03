@@ -224,6 +224,8 @@ class GWBPipeline(asimov.pipeline.Pipeline):
                 # DM dips stay fixed); hd or curn for the common process.
                 "vary pulsar noise": sampler_meta.get("vary pulsar noise", False),
                 "orf": sampler_meta.get("orf", "hd"),
+                # must match the noise fits whose values are held fixed
+                "low frequency": sampler_meta.get("low frequency", False),
             },
         }
         settings_file = os.path.join(self.production.rundir, f"{name}.settings.yml")
