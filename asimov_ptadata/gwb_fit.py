@@ -254,6 +254,9 @@ def _build_joint_pta(
     from enterprise.signals import gp_priors, gp_signals, parameter, selections, signal_base, utils
 
     from .noise_fit import _build_noise_model, dm_dips_of, ecorr_groups_of, ecorr_method_for, has_ecorr_epochs
+    from .sites import register_tempo2_sites
+
+    register_tempo2_sites()
 
     # Instantiated exactly once, with an explicit shared name - see the
     # module docstring for why this (rather than calling parameter.Uniform()
@@ -354,6 +357,7 @@ def run_gwb_fit(
     vary_pulsar_noise=False,
 
     orf="hd",
+    low_frequency=False,
 ):
     """
     Run a real, joint array-wide GWB common-process fit and write the chain
@@ -398,6 +402,11 @@ def run_gwb_fit(
     notes = []
 
     try:
+        if low_frequency:
+            raise ValueError(
+                "the low-frequency basis is not supported by the GWB search: enterprise's likelihood is "
+                "singular to rounding error on it (see asimov_ptadata.stable_likelihood)"
+            )
         psrs, pta = _build_joint_pta(
             pulsars,
             red_noise_components=red_noise_components,

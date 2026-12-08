@@ -14,6 +14,8 @@ import pint.models
 import pint.residuals
 import pint.toa
 
+from .sites import register_tempo2_sites
+
 
 @dataclasses.dataclass
 class QualityReport:
@@ -58,6 +60,7 @@ def load_toas(par_file, tim_files, ephem=None, bipm_version=None, planets=True):
     real data. The conversion itself is exactly the kind of thing the
     WARNING capture above is meant to flag for review.
     """
+    register_tempo2_sites()
     records = []
     pint.logging.setup(level="WARNING", sink=lambda m: records.append(m.record["message"]))
 
